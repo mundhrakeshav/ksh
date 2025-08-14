@@ -1,0 +1,10 @@
+{
+    "files.associations": {
+        "*.sol": "solidity",
+        "*.vy": "vyper",
+        "unistd.h": "c",
+        "stdio.h": "c",
+        "string.h": "c",
+        "_string.h": "c"
+    }
+}
