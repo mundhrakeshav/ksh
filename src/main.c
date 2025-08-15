@@ -1,13 +1,26 @@
 #include <ctype.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-
 const char *PROMPT = "ksh> ";
 const char DELIMITERS[] = " \t\n";
+
+enum Output {
+  STDOUT,
+  F,
+};
+
+struct ParsedArgs {
+  char *arg0;
+  char **argv;
+  int argc;
+  enum Output output;
+  char *outputLoc;
+};
 
 static char *trim_whitespace(char *str) {
   if (!str)
@@ -54,21 +67,30 @@ static char *read_cmd(void) {
   return trimmed;
 }
 
-char **parse_cmd(char *cmd) {
+int parse_cmd(struct ParsedArgs *args, char *cmd) {
   char **argv = malloc(64 * sizeof(char *));
   if (!argv)
-    return NULL; // Check allocation
+    return -1; // Check allocation
 
   char *cmd_copy = strdup(cmd); // Make a copy for strtok
   if (!cmd_copy) {
     free(argv);
-    return NULL;
+    return -1;
   }
 
   int argc = 0;
   char *token = strtok(cmd_copy, DELIMITERS);
-
+  enum Output op = STDOUT;
+  char *opLoc = NULL;
   while (token != NULL && argc < 63) {
+    if (strcmp(token, ">") == 0) {
+      op = F;
+      // Need to parse the space after '>'
+      token = strtok(NULL, DELIMITERS);
+      opLoc = token;
+      break;
+    }
+
     argv[argc] = strdup(token);
     if (!argv[argc]) { // Check strdup success
       // Clean up and return NULL
@@ -76,14 +98,19 @@ char **parse_cmd(char *cmd) {
         free(argv[i]);
       free(argv);
       free(cmd_copy);
-      return NULL;
+      return -1;
     }
     argc++;
     token = strtok(NULL, DELIMITERS);
   }
   argv[argc] = NULL;
   free(cmd_copy);
-  return argv;
+  args->argv = argv;
+  args->argc = argc;
+  args->arg0 = argv[0];
+  args->output = op;
+  args->outputLoc = opLoc;
+  return 1;
 }
 
 void free_argv(char **argv) {
@@ -96,9 +123,32 @@ void free_argv(char **argv) {
   free(argv);
 }
 
-int execute_cmd(char **argv) {
-  if (!argv || !argv[0])
+int execute_cmd(struct ParsedArgs *args) {
+  if (args->output == F && args->outputLoc != NULL) {
+    printf("Opening redirect: |%s|\n", args->outputLoc);
+
+    int fd = open(args->outputLoc, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd == -1) {
+      perror("open");
+      exit(EXIT_FAILURE);
+    }
+    if (dup2(fd, STDOUT_FILENO) == -1) {
+      perror("dup2");
+      exit(EXIT_FAILURE);
+    }
+    close(fd);
+  }
+
+  if (!(*args).argv || !(*args).argv[0])
     return -1;
+
+  if (strcmp((*args).argv[0], "cd") == 0) {
+    if (!(*args).argv[1] || strcmp((*args).argv[1], "") == 0 ||
+        strcmp((*args).argv[1], "~") == 0) {
+      (*args).argv[1] = getenv("HOME");
+    }
+    return chdir((*args).argv[1]);
+  }
 
   int child_pid = fork();
 
@@ -108,8 +158,8 @@ int execute_cmd(char **argv) {
   }
 
   if (child_pid == 0) {
-    if (execvp(argv[0], argv) == -1) {
-      perror(argv[0]); // More specific error message
+    if (execvp((*args).argv[0], (*args).argv) == -1) {
+      perror((*args).argv[0]); // More specific error message
       exit(EXIT_FAILURE);
     }
   }
@@ -142,13 +192,12 @@ int main() {
       printf("Gooodbyte\n");
       break;
     }
-
-    char **args = parse_cmd(cmd);
-    if (args && args[0]) {
-      execute_cmd(args);
+    struct ParsedArgs args;
+    parse_cmd(&args, cmd);
+    if (args.argv && args.argv[0]) {
+      execute_cmd(&args);
     }
 
-    free_argv(args);
     free(cmd);
   }
   return 0;
